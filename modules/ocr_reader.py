@@ -145,6 +145,9 @@ class TextReader:
             if not codes:
                 codes.append(("aim", []))
             return codes
+        if all(i.get("whole") for i in items):
+            # Close-up read of the whole picture: there is no word box to judge framing by
+            return codes
 
         margin_x, margin_y = config.OCR_EDGE_MARGIN * width, config.OCR_EDGE_MARGIN * height
         x1 = min(i["x1"] for i in items)
@@ -173,26 +176,6 @@ class TextReader:
         return [phrases.aiming_hint(lang, code, args)
                 for code, args in TextReader.aiming_codes(items, width, height, quality)]
 
-        margin_x, margin_y = config.OCR_EDGE_MARGIN * width, config.OCR_EDGE_MARGIN * height
-        x1 = min(i["x1"] for i in items)
-        x2 = max(i["x2"] for i in items)
-        y1 = min(i["y1"] for i in items)
-        y2 = max(i["y2"] for i in items)
-        cut = []
-        if x1 <= margin_x:
-            cut.append("left")
-        if x2 >= width - margin_x:
-            cut.append("right")
-        if y1 <= margin_y:
-            cut.append("up")
-        if y2 >= height - margin_y:
-            cut.append("down")
-        if cut:
-            hints.append(f"Text may be cut off. Move the phone {' and '.join(cut)}.")
-        elif median(i["h"] for i in items) / height < config.OCR_SMALL_TEXT_HEIGHT:
-            hints.append("The text is small. Move closer.")
-        return hints
-
     @staticmethod
     def enhance(image):
         """Grayscale, upscaled, local-contrast boost: rescues engraved or faded text."""
@@ -201,22 +184,71 @@ class TextReader:
                           interpolation=cv2.INTER_CUBIC)
         return cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
 
-    def _items(self, reader, image, scale: float = 1.0) -> List[Dict[str, Any]]:
-        """Kept OCR fragments with boxes in `image / scale` coordinates."""
+    @staticmethod
+    def decoder_args() -> Dict[str, Any]:
+        if config.OCR_DECODER == "beamsearch":
+            return {"decoder": "beamsearch", "beamWidth": config.OCR_BEAM_WIDTH}
+        return {"decoder": "greedy"}
+
+    def _items(self, reader, image, scale: float = 1.0, offset: int = 0) -> List[Dict[str, Any]]:
+        """Kept OCR fragments with boxes in `(image - offset) / scale` coordinates."""
         # paragraph=False keeps EasyOCR's stable three-field result format:
         # (bounding_box, text, confidence).
         items = []
-        for box, text, confidence in reader.readtext(image, detail=1, paragraph=False):
+        for box, text, confidence in reader.readtext(image, detail=1, paragraph=False,
+                                                     **self.decoder_args()):
             if not self.keep(text, confidence):
                 continue
-            xs = [p[0] / scale for p in box]
-            ys = [p[1] / scale for p in box]
+            xs = [(p[0] - offset) / scale for p in box]
+            ys = [(p[1] - offset) / scale for p in box]
             items.append({
                 "text": text, "conf": float(confidence),
                 "x1": min(xs), "x2": max(xs), "y1": min(ys), "y2": max(ys),
                 "cy": (min(ys) + max(ys)) / 2, "h": max(ys) - min(ys),
             })
         return items
+
+    def _whole_item(self, reader, image, scale: float) -> List[Dict[str, Any]]:
+        """Reads the whole picture as one line, skipping text detection.
+
+        For a close-up of a single word or short label, where the text detector
+        often finds nothing because the text fills the picture edge to edge.
+        """
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape
+        found = reader.recognize(gray, horizontal_list=[[0, w, 0, h]], free_list=[],
+                                 detail=1, paragraph=False, **self.decoder_args())
+        items = []
+        for _, text, confidence in found:
+            if self.keep(text, confidence):
+                items.append({
+                    "text": text, "conf": float(confidence), "whole": True,
+                    "x1": 0.0, "x2": w / scale, "y1": 0.0, "y2": h / scale,
+                    "cy": h / scale / 2, "h": h / scale,
+                })
+        return items
+
+    @staticmethod
+    def mean_conf(items: List[Dict[str, Any]]) -> float:
+        return float(np.mean([i["conf"] for i in items])) if items else 0.0
+
+    def _read_closeup(self, reader, frame) -> List[Dict[str, Any]]:
+        """Small picture (a cropped label or a very close shot): two reads, keep the surer one.
+
+        1. Upscale so the text is about OCR_CLOSEUP_MIN_HEIGHT pixels tall and add a border,
+           because the text detector misses text that touches the picture edge.
+        2. Recognise the whole picture as one line without detection.
+        Boxes come back in `frame` coordinates.
+        """
+        h = frame.shape[0]
+        scale = max(1.0, config.OCR_CLOSEUP_MIN_HEIGHT / h)
+        image = frame if scale == 1.0 else cv2.resize(frame, None, fx=scale, fy=scale,
+                                                      interpolation=cv2.INTER_CUBIC)
+        pad = max(8, int(config.OCR_CLOSEUP_PAD * image.shape[0]))
+        padded = cv2.copyMakeBorder(image, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        detected = self._items(reader, padded, scale, pad)
+        whole = self._whole_item(reader, image, scale)
+        return max([detected, whole], key=self.mean_conf)
 
     def read_scene(self, frame, lang: str = phrases.DEFAULT_LANGUAGE) -> Dict[str, Any]:
         """Full read: lines of text, mean confidence, quality and aiming hints.
@@ -226,12 +258,13 @@ class TextReader:
         language-independent so SignInterpreter can phrase them again.
         """
         quality = self.image_quality(frame)
-        image = self.prepare(frame)
+        closeup = max(frame.shape[:2]) < config.OCR_CLOSEUP_MAX_SIDE
+        image = frame if closeup else self.prepare(frame)
         height, width = image.shape[:2]
         with self._lock:
             reader = self._get_reader(lang)
-            items = self._items(reader, image)
-            if not items:
+            items = self._read_closeup(reader, image) if closeup else self._items(reader, image)
+            if not items and not closeup:
                 # Second, slower pass only when the plain one found nothing: it helps
                 # low-contrast signs but can hurt bold ones, so it is not the default
                 items = self._items(reader, self.enhance(image), config.OCR_RETRY_SCALE)

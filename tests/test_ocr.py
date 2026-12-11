@@ -25,6 +25,23 @@ class FakeEasyOCR:
     def readtext(self, image, **kwargs):
         return self.results
 
+    def recognize(self, image, **kwargs):
+        return []
+
+
+class CloseupFake:
+    """Detector finds `detected`; whole-picture recognition returns `whole`."""
+
+    def __init__(self, detected, whole):
+        self.detected, self.whole, self.shapes = detected, whole, []
+
+    def readtext(self, image, **kwargs):
+        self.shapes.append(image.shape[:2])
+        return self.detected
+
+    def recognize(self, image, **kwargs):
+        return self.whole
+
 
 def textured_frame(h=720, w=960):
     """Sharp, bright frame so quality checks pass."""
@@ -51,6 +68,32 @@ class TestTextReader(unittest.TestCase):
         self.assertEqual(result["lines"], ["Room 204", "Computer Lab"])
         self.assertEqual(result["text"], "Room 204 Computer Lab")
         self.assertEqual(result["hints"], [])
+
+    def test_closeup_keeps_the_surer_read(self):
+        crop = np.full((24, 60, 3), 255, np.uint8)
+        reader = TextReader()
+        reader._reader = CloseupFake([(quad(10, 10, 100, 60), "EXlT", 0.5)],
+                                     [(None, "EXIT", 0.95)])
+        result = reader.read_scene(crop)
+        self.assertEqual(result["text"], "EXIT")
+        # Whole-picture read has no word box, so no "cut off" advice
+        self.assertNotIn("cut_off", [code for code, _ in result["hint_codes"]])
+
+    def test_closeup_is_upscaled_and_padded_and_boxes_map_back(self):
+        crop = np.full((32, 80, 3), 255, np.uint8)   # 2x to 64 px tall, 16 px border
+        fake = CloseupFake([(quad(56, 26, 136, 66), "EXIT", 0.9)], [(None, "EX1T", 0.4)])
+        reader = TextReader()
+        reader._reader = fake
+        result = reader.read_scene(crop)
+        self.assertEqual(result["text"], "EXIT")
+        self.assertEqual(fake.shapes[0], (96, 192))
+        self.assertAlmostEqual(result["norm_cx"], 0.5, places=2)
+
+    def test_camera_frames_skip_the_closeup_read(self):
+        fake = CloseupFake([], [(None, "should not be used", 0.99)])
+        reader = TextReader()
+        reader._reader = fake
+        self.assertEqual(reader.read_scene(textured_frame())["text"], "")
 
     def test_hindi_uses_its_own_reader_and_hints(self):
         english, hindi = FakeEasyOCR([]), FakeEasyOCR([(quad(300, 200, 450, 240), "निकास", 0.9)])
