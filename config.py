@@ -117,6 +117,16 @@ OCR_MAX_CHARACTERS = 300
 OCR_MAX_SIDE = 1600          # Downscale larger photos to this before OCR
 OCR_MIN_SIDE = 960           # Upscale smaller frames to this so small print stays readable
 OCR_RETRY_SCALE = 1.5        # Contrast-enhanced second pass (only when the first finds nothing)
+# Small pictures (cropped labels, very close shots) get a different read: upscale to this text
+# height, add a border so the text detector finds edge-to-edge text, and also recognise the whole
+# picture as one line; the surer of the two wins. Camera frames are larger and skip this.
+OCR_CLOSEUP_MAX_SIDE = 400
+OCR_CLOSEUP_MIN_HEIGHT = 64
+OCR_CLOSEUP_PAD = 0.25       # Border, as a share of the upscaled height
+# Beam search reads a few more words right than greedy decoding (BSTD word crops:
+# English +1.5, Hindi +0.5 points) for a little extra time per read.
+OCR_DECODER = "beamsearch"   # "beamsearch" or "greedy"
+OCR_BEAM_WIDTH = 5
 OCR_BLUR_THRESHOLD = 60.0    # Laplacian variance below this means the photo is blurry
 OCR_DARK_THRESHOLD = 50      # Mean brightness (0-255) below this means too dark
 OCR_EDGE_MARGIN = 0.03       # Text this close to the frame edge is probably cut off
