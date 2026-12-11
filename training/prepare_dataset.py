@@ -7,9 +7,14 @@ The official validation split has only 36 stairs images, too few to pick the
 best checkpoint, so part of the training pool is moved into val (half with
 stairs). The official test split is kept as is so models stay comparable.
 
+Background images (no door, no stairs, both checked by a human in Open Images)
+are added to train with empty labels. They teach the model what is *not* a door
+or stairs, which cuts false alarms on sidewalks and building fronts.
+
 Usage:
     python training/prepare_dataset.py                 # all ~17k train images
     python training/prepare_dataset.py --train 6000    # smaller, faster run
+    python training/prepare_dataset.py --negatives 0   # no background images
 """
 
 import argparse
@@ -36,6 +41,8 @@ ANNOTATIONS = {
     "validation": "https://storage.googleapis.com/openimages/v5/validation-annotations-bbox.csv",
     "test": "https://storage.googleapis.com/openimages/v5/test-annotations-bbox.csv",
 }
+# Human-verified image-level labels; Confidence 0 means "checked: not in this image"
+IMAGE_LABELS = "https://storage.googleapis.com/openimages/v5/train-annotations-human-imagelabels-boxable.csv"
 IMAGE_URL = "https://s3.amazonaws.com/open-images-dataset/{split}/{image_id}.jpg"
 MAX_SIDE = 640
 
@@ -65,6 +72,46 @@ def stream_boxes(split: str, cache: Path) -> dict:
             x1, x2, y1, y2 = (float(row[k]) for k in ("XMin", "XMax", "YMin", "YMax"))
             boxes[image_id].append((LABELS[row["LabelName"]], (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1))
     return {k: v for k, v in boxes.items() if k not in depicted}
+
+
+def verified_negatives(rows) -> dict:
+    """Image id -> how many of our classes a human checked and found absent (1 or 2).
+
+    Images with any positive door/stairs label are left out. Only 2% of the checked
+    images were checked for both classes, so images checked for one are kept too.
+    """
+    absent = defaultdict(set)
+    positive = set()
+    for row in rows:
+        label = row["LabelName"]
+        if label not in LABELS:
+            continue
+        if row["Confidence"] == "0":
+            absent[row["ImageID"]].add(label)
+        else:
+            positive.add(row["ImageID"])
+    return {k: len(v) for k, v in absent.items() if k not in positive}
+
+
+def stream_negatives(cache: Path) -> dict:
+    """verified_negatives() over the train split; cached as "id count" lines."""
+    cached = cache / "train-negatives.txt"
+    if not cached.exists():
+        print("[train] streaming image-level labels for background images...")
+        with urllib.request.urlopen(IMAGE_LABELS) as resp:
+            found = verified_negatives(csv.DictReader(io.TextIOWrapper(resp, encoding="utf-8")))
+        cached.write_text("".join(f"{k} {n}\n" for k, n in sorted(found.items())))
+    return {k: int(n) for k, n in (line.split() for line in cached.read_text().splitlines() if line)}
+
+
+def pick_negatives(found: dict, exclude, limit: int, seed: int = 2) -> list:
+    """Up to `limit` background images: those checked for both classes first."""
+    rng = random.Random(seed)
+    both = sorted(k for k, n in found.items() if n >= len(LABELS) and k not in exclude)
+    one = sorted(k for k, n in found.items() if n < len(LABELS) and k not in exclude)
+    rng.shuffle(both)
+    rng.shuffle(one)
+    return sorted((both + one)[:limit])
 
 
 def pick_balanced(boxes: dict, limit: int, seed: int = 0) -> list:
@@ -134,10 +181,10 @@ def build_split(out: str, parts: list, root: Path, pool: Path):
                 continue
             saved += 1
             lines = []
-            for cls, cx, cy, w, h in boxes[image_id]:
+            for cls, cx, cy, w, h in boxes.get(image_id, []):  # Background image: empty label
                 counts[cls] += 1
                 lines.append(f"{cls} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
-            (lbl_dir / f"{image_id}.txt").write_text("\n".join(lines) + "\n")
+            (lbl_dir / f"{image_id}.txt").write_text("".join(line + "\n" for line in lines))
     print(f"[{out}] saved {saved} images: {counts[0]} door boxes, {counts[1]} stairs boxes")
 
 
@@ -146,6 +193,8 @@ def main():
     parser.add_argument("--train", type=int, default=20000, help="Training pool size (default: all)")
     parser.add_argument("--val-from-train", type=int, default=800,
                         help="Images moved from the training pool to val, half with stairs")
+    parser.add_argument("--negatives", type=int, default=3000,
+                        help="Background images (verified no door, no stairs) added to train")
     parser.add_argument("--out", type=Path, default=config.BASE_DIR / "datasets" / "door_stairs")
     args = parser.parse_args()
 
@@ -158,12 +207,13 @@ def main():
     pool_ids = pick_balanced(train_boxes, args.train)
     extra_val = pick_balanced({k: train_boxes[k] for k in pool_ids}, args.val_from_train, seed=1)
     train_ids = sorted(set(pool_ids) - set(extra_val))
+    negatives = pick_negatives(stream_negatives(cache), train_boxes, args.negatives) if args.negatives else []
 
     pool = reset_output(args.out)
     build_split("test", [("test", sorted(test_boxes), test_boxes)], args.out, pool)
     build_split("val", [("validation", sorted(val_boxes), val_boxes), ("train", extra_val, train_boxes)],
                 args.out, pool)
-    build_split("train", [("train", train_ids, train_boxes)], args.out, pool)
+    build_split("train", [("train", train_ids, train_boxes), ("train", negatives, {})], args.out, pool)
     shutil.rmtree(pool)
 
     names = "\n".join(f"  {i}: {n}" for i, n in enumerate(config.STRUCTURE_CLASSES))
