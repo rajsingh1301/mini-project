@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { arrowFor, fitSize, kindFor, sameText, vibrationFor, zoneSummary } from "./guidance.js";
+import { arrowFor, fitSize, kindFor, latencySummary, sameText, vibrationFor, zoneSummary } from "./guidance.js";
+
+test("latencySummary gives nearest-rank median and p90", () => {
+  assert.equal(latencySummary([]), null);
+  assert.deepEqual(latencySummary([300]), { median: 300, p90: 300, count: 1 });
+  const ten = [10, 1, 9, 2, 8, 3, 7, 4, 6, 5].map((x) => x * 100);
+  assert.deepEqual(latencySummary(ten), { median: 500, p90: 900, count: 10 });
+});
 
 test("sameText ignores case, punctuation and small OCR differences", () => {
   assert.ok(sameText("EXIT", "exit"));

@@ -55,8 +55,9 @@ export function useSpeech(settings) {
    * urgent: interrupts current speech (never repeats the same alert within 4 s).
    * force:  interrupts current speech (user asked for it, e.g. Repeat).
    * otherwise: skipped if something is already being spoken.
+   * onStart: called when the voice actually starts (not called if the phrase is skipped).
    */
-  const speak = useCallback((text, { urgent = false, force = false } = {}) => {
+  const speak = useCallback((text, { urgent = false, force = false, onStart } = {}) => {
     if (!text) return;
     lastText.current = text;
     const s = settingsRef.current;
@@ -77,6 +78,7 @@ export function useSpeech(settings) {
     if (voice) u.voice = voice;
     u.lang = voice?.lang || languageInfo(langRef.current).speech;
     u.rate = s.rate;
+    if (onStart) u.onstart = onStart;
     synth.speak(u);
   }, []);
 

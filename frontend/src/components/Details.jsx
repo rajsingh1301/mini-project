@@ -1,7 +1,7 @@
 import { zoneSummary } from "../lib/guidance.js";
 
 /** Helper and demo view: zones, speed numbers and the spoken history. */
-export function Details({ detections, stats, log, health, tr }) {
+export function Details({ detections, stats, speechLatency, log, health, tr }) {
   const zones = zoneSummary(detections);
   return (
     <aside className="details" aria-label={tr("details")}>
@@ -23,6 +23,11 @@ export function Details({ detections, stats, log, health, tr }) {
         <div><b>{stats.fps}</b><span>{tr("framesPerSecond")}</span></div>
         <div><b>{stats.modelMs}</b><span>{tr("modelMs")}</span></div>
         <div><b>{stats.roundTripMs}</b><span>{tr("roundTripMs")}</span></div>
+        <div>
+          <b>{speechLatency ? speechLatency.median : "–"}</b>
+          <span>{tr("cameraToVoiceMs")}</span>
+          {speechLatency && <small>{tr("p90")} {speechLatency.p90} · n={speechLatency.count}</small>}
+        </div>
       </div>
 
       {health && !health.structure_model && (

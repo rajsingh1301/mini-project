@@ -11,7 +11,7 @@ import { useSettings } from "./hooks/useSettings.js";
 import { useSignReader } from "./hooks/useSignReader.js";
 import { useSpeech } from "./hooks/useSpeech.js";
 import { useWakeLock } from "./hooks/useWakeLock.js";
-import { arrowFor, kindFor, sameText, vibrationFor } from "./lib/guidance.js";
+import { arrowFor, kindFor, latencySummary, sameText, vibrationFor } from "./lib/guidance.js";
 import { languageInfo, nextLanguage, t } from "./lib/i18n.js";
 
 const idleBanner = (tr) => ({ kind: "info", arrow: "↑", text: tr("tapStart"), sub: tr("holdPhone") });
@@ -34,6 +34,9 @@ export default function App() {
   const [frame, setFrame] = useState(null);
   const [detections, setDetections] = useState([]);
   const [stats, setStats] = useState({ fps: 0, modelMs: 0, roundTripMs: 0 });
+  // End-to-end: camera frame grabbed -> voice starts speaking the alert (last 50 alerts)
+  const endToEnd = useRef([]);
+  const [speechLatency, setSpeechLatency] = useState(null);
   const [log, setLog] = useState([]);
   const [health, setHealth] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -78,7 +81,7 @@ export default function App() {
   }, [speech, addLog]);
 
   /* ---------- Walk mode ---------- */
-  const onResult = useCallback((res, roundTrip) => {
+  const onResult = useCallback((res, roundTrip, capturedAt) => {
     setFrame({ width: res.width, height: res.height });
     setDetections(res.detections);
 
@@ -95,7 +98,13 @@ export default function App() {
     if (res.instruction) {
       setBanner({ kind: kindFor(res.emergency, res.clear), arrow: arrowFor(res.direction, res.clear),
                   text: res.instruction, sub: res.emergency ? tr("immediateHazard") : "" });
-      say(res.instruction, { urgent: res.emergency });
+      say(res.instruction, {
+        urgent: res.emergency,
+        onStart: () => {
+          endToEnd.current = [...endToEnd.current, performance.now() - capturedAt].slice(-50);
+          setSpeechLatency(latencySummary(endToEnd.current));
+        },
+      });
       const pattern = vibrationFor(res.alert);
       if (pattern && settings.vibrate && navigator.vibrate) navigator.vibrate(pattern);
     } else if (!res.detections.length) {
@@ -182,6 +191,8 @@ export default function App() {
     setDetections([]);
     setTorchOn(false);
     setStats({ fps: 0, modelMs: 0, roundTripMs: 0 });
+    endToEnd.current = [];
+    setSpeechLatency(null);
     setBanner(idleBanner(tr));
     speech.speak(tr("guidanceStopped"), { force: true });
   }, [camera, speech, tr]);
@@ -282,7 +293,7 @@ export default function App() {
         </div>
 
         {settings.showDetails && (
-          <Details detections={detections} stats={stats} log={log} health={health} tr={tr} />
+          <Details detections={detections} stats={stats} speechLatency={speechLatency} log={log} health={health} tr={tr} />
         )}
       </main>
 

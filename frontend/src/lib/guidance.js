@@ -52,6 +52,17 @@ export function vibrationFor(alert) {
 }
 
 /** Image size that keeps the aspect ratio with the longest side at most maxSide. */
+/**
+ * Median and 90th percentile of the recent end-to-end times (ms), or null with no samples.
+ * Nearest-rank percentiles, so every value shown was actually measured.
+ */
+export function latencySummary(samples) {
+  if (!samples.length) return null;
+  const sorted = [...samples].sort((a, b) => a - b);
+  const rank = (p) => sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)];
+  return { median: Math.round(rank(0.5)), p90: Math.round(rank(0.9)), count: sorted.length };
+}
+
 export function fitSize(width, height, maxSide) {
   const scale = Math.min(1, maxSide / Math.max(width, height));
   return { width: Math.round(width * scale), height: Math.round(height * scale) };
